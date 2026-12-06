@@ -21,10 +21,8 @@
     if (request.volumeChange) request.element.removeEventListener('volumechange', request.volumeChange);
     request.abort.abort();
 
-    if (outcome === 'stopped') {
+    if (outcome !== 'ended') {
       call('stop', { id: request.id }).catch(() => {});
-    } else if (outcome === 'error') {
-      call('failed', { id: request.id }).catch(() => {});
     }
     if (outcome === 'ended') request.resolve();
     else if (outcome === 'stopped') request.reject(new DOMException('Playback stopped', 'AbortError'));

@@ -66,19 +66,6 @@ class _JitenWrapperAppState extends State<JitenWrapperApp>
   String? _requestedId;
   HttpClient? _download;
   bool _isJitenPage = false;
-  final List<String> _diagEvents = [];
-
-  void _addDiag(String message) {
-    if (!mounted) return;
-    setState(() {
-      _diagEvents.add(message);
-      if (_diagEvents.length > 3) _diagEvents.removeAt(0);
-    });
-  }
-
-  String get _diagText => _diagEvents.isEmpty
-      ? 'Audio waiting for a clip…'
-      : _diagEvents.join('\n');
 
   @override
   void initState() {
@@ -111,11 +98,7 @@ class _JitenWrapperAppState extends State<JitenWrapperApp>
     final id = args['id'] as String;
     if (id != _requestedId) return;
     _requestedId = null;
-    final outcome = args['outcome'] as String;
-    _addDiag(
-      outcome == 'ended' ? 'Native audio finished' : 'Native audio interrupted',
-    );
-    await _notifyPage(id, outcome);
+    await _notifyPage(id, args['outcome'] as String);
   }
 
   Future<void> _notifyPage(String id, String outcome) async {
@@ -175,9 +158,8 @@ class _JitenWrapperAppState extends State<JitenWrapperApp>
     final id = args['id'];
     final method = args['method'];
     if (id is! String || id.length > 80) return null;
-    if (method == 'stop' || method == 'failed') {
+    if (method == 'stop') {
       await _stopAudio(id: id);
-      if (method == 'failed') _addDiag('Clip failed to play');
       return null;
     }
 
@@ -207,22 +189,10 @@ class _JitenWrapperAppState extends State<JitenWrapperApp>
           if (bytes.isEmpty || bytes.length > _maxClipBytes) return false;
           args['bytes'] = bytes;
           _requestedId = id;
-          final started =
-              await _audio.invokeMethod<bool>('play', args) ?? false;
-          _addDiag(
-            started ? 'Native clip started' : 'Trying offline audio decoding',
-          );
-          return started;
+          return await _audio.invokeMethod<bool>('play', args) ?? false;
         case 'speak':
           _requestedId = id;
-          final started =
-              await _audio.invokeMethod<bool>('speak', args) ?? false;
-          _addDiag(
-            started
-                ? 'Native system voice started'
-                : 'Native system voice failed',
-          );
-          return started;
+          return await _audio.invokeMethod<bool>('speak', args) ?? false;
         case 'volume':
           if (_requestedId == id) {
             await _audio.invokeMethod<void>('volume', args);
@@ -232,7 +202,6 @@ class _JitenWrapperAppState extends State<JitenWrapperApp>
           return null;
       }
     } catch (_) {
-      if (id == _requestedId) _addDiag('Native audio request failed');
       return null;
     }
   }
@@ -357,33 +326,6 @@ class _JitenWrapperAppState extends State<JitenWrapperApp>
                   onCloseWindow: (controller) {
                     _closePopup();
                   },
-                ),
-              ),
-              // Diagnostic readout (v0.1.5 only): thin strip in the
-              // bottom black-bar area, newest of the last 3 events.
-              // IgnorePointer so it never intercepts review taps.
-              Positioned(
-                left: 0,
-                right: 0,
-                bottom: 0,
-                child: IgnorePointer(
-                  child: Container(
-                    color: const Color(0xCC000000),
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 8,
-                      vertical: 3,
-                    ),
-                    child: Text(
-                      _diagText,
-                      maxLines: 3,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        color: Colors.white70,
-                        fontSize: 10,
-                        height: 1.3,
-                      ),
-                    ),
-                  ),
                 ),
               ),
               if (popupAction != null)
