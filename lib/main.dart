@@ -74,7 +74,7 @@ class _JitenWrapperAppState extends State<JitenWrapperApp>
   InAppWebViewController? _webViewController;
   String? _requestedId;
   HttpClient? _download;
-  bool _isJitenPage = false;
+  bool _isJitenPage = true;
   final _pageColors = ValueNotifier<({Color top, Color bottom})?>(null);
 
   @override
@@ -100,6 +100,23 @@ class _JitenWrapperAppState extends State<JitenWrapperApp>
       final id = _requestedId;
       unawaited(_stopAudio());
       if (id != null) unawaited(_notifyPage(id, 'stopped'));
+    }
+  }
+
+  @override
+  void didChangeMetrics() {
+    unawaited(_refreshPageInsets());
+  }
+
+  Future<void> _refreshPageInsets() async {
+    if (!_isJitenPage) return;
+    try {
+      await _webViewController?.evaluateJavascript(
+        source: 'void window.__jitenRefreshInsets?.()',
+        contentWorld: ContentWorld.PAGE,
+      );
+    } on PlatformException {
+      // The web content process may have closed.
     }
   }
 
@@ -245,12 +262,23 @@ class _JitenWrapperAppState extends State<JitenWrapperApp>
     return true;
   }
 
+  Map<String, double>? _handleViewportInsets(List<dynamic> args) {
+    if (!mounted || !_isJitenPage) return null;
+    final view = View.of(context);
+    return {
+      'top': view.padding.top / view.devicePixelRatio,
+      'bottom': view.padding.bottom / view.devicePixelRatio,
+    };
+  }
+
   InAppWebViewSettings _mainSettings() {
     return InAppWebViewSettings(
       javaScriptEnabled: true,
       mediaPlaybackRequiresUserGesture: false,
       allowsInlineMediaPlayback: true,
       allowsBackForwardNavigationGestures: true,
+      contentInsetAdjustmentBehavior:
+          ScrollViewContentInsetAdjustmentBehavior.NEVER,
       useShouldOverrideUrlLoading: true,
       // Google Identity Services opens its account picker / consent
       // flow with window.open(). Without these, the popup request is
@@ -312,8 +340,8 @@ class _JitenWrapperAppState extends State<JitenWrapperApp>
               ),
             ),
             SafeArea(
-              top: true,
-              bottom: true,
+              top: !_isJitenPage,
+              bottom: !_isJitenPage,
               child: InAppWebView(
                 initialUrlRequest: URLRequest(
                   url: WebUri('https://jiten.moe/'),
@@ -348,14 +376,25 @@ class _JitenWrapperAppState extends State<JitenWrapperApp>
                     handlerName: 'jitenSafeArea',
                     callback: _handlePageColors,
                   );
+                  controller.addJavaScriptHandler(
+                    handlerName: 'jitenViewportInsets',
+                    callback: _handleViewportInsets,
+                  );
                 },
                 onLoadStart: (controller, url) {
-                  _isJitenPage = url?.scheme == 'https' && url?.origin == _site;
+                  final isJiten =
+                      url?.scheme == 'https' && url?.origin == _site;
+                  if (mounted && isJiten != _isJitenPage) {
+                    setState(() => _isJitenPage = isJiten);
+                  }
                   unawaited(_stopAudio());
                 },
+                onLoadStop: (controller, url) => _refreshPageInsets(),
                 onWebContentProcessDidTerminate: (_) {
-                  _isJitenPage = false;
-                  if (mounted) _pageColors.value = null;
+                  if (mounted) {
+                    setState(() => _isJitenPage = false);
+                    _pageColors.value = null;
+                  }
                   unawaited(_stopAudio());
                 },
                 shouldOverrideUrlLoading: (controller, navigationAction) async {

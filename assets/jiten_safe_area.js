@@ -1,10 +1,80 @@
 (function () {
-  if (location.origin !== 'https://jiten.moe') return;
+  if (location.origin !== 'https://jiten.moe' || window.__jitenRefreshInsets) return;
 
   const canvas = document.createElement('canvas');
   canvas.width = canvas.height = 1;
   const pixel = canvas.getContext('2d', { willReadFrequently: true });
   if (!pixel) return;
+
+  // Keep space at the scroll boundaries and move Jiten's pinned controls
+  // clear of the system bars. Normal page content can scroll under the glass.
+  const rules = document.createElement('style');
+  rules.textContent = String.raw`
+    html.jiten-insets {
+      scroll-padding-top: var(--jiten-inset-top);
+      scroll-padding-bottom: var(--jiten-inset-bottom);
+    }
+    html.jiten-insets body {
+      padding-top: var(--jiten-inset-top);
+      padding-bottom: var(--jiten-inset-bottom);
+    }
+    html.jiten-insets #app {
+      min-height: calc(100vh - var(--jiten-inset-top) - var(--jiten-inset-bottom));
+    }
+    html.jiten-insets .fixed.bottom-0 { bottom: var(--jiten-inset-bottom); }
+    html.jiten-insets .fixed.bottom-4 { bottom: calc(1rem + var(--jiten-inset-bottom)); }
+    html.jiten-insets .fixed.top-0,
+    html.jiten-insets .sticky.top-0:not(thead) { top: var(--jiten-inset-top); }
+    @media (max-width: 767px) {
+      html.jiten-insets .max-md\:sticky.max-md\:top-0 { top: var(--jiten-inset-top); }
+    }
+    .jiten-viewport-bar {
+      position: fixed;
+      inset-inline: 0;
+      z-index: 2147483647;
+      pointer-events: none;
+    }
+    .jiten-viewport-bar[data-edge="top"] { top: 0; height: var(--jiten-inset-top, 0px); }
+    .jiten-viewport-bar[data-edge="bottom"] { bottom: 0; height: var(--jiten-inset-bottom, 0px); }
+    .jiten-viewport-bar[data-frosted] {
+      -webkit-backdrop-filter: blur(18px) saturate(1.25);
+      backdrop-filter: blur(18px) saturate(1.25);
+    }
+  `;
+  document.head.append(rules);
+  function makeBar(edge) {
+    const bar = document.createElement('div');
+    bar.className = 'jiten-viewport-bar';
+    bar.dataset.edge = edge;
+    bar.setAttribute('aria-hidden', 'true');
+    document.body.append(bar);
+    return bar;
+  }
+  const topBar = makeBar('top');
+  const bottomBar = makeBar('bottom');
+  const root = document.documentElement;
+  const reduceTransparency = matchMedia('(prefers-reduced-transparency: reduce)');
+  let insets;
+  let insetRequest = 0;
+
+  window.__jitenRefreshInsets = async function () {
+    const bridge = window.flutter_inappwebview;
+    if (!bridge?.callHandler) return;
+    const request = ++insetRequest;
+    try {
+      const next = await bridge.callHandler('jitenViewportInsets');
+      if (request !== insetRequest || !next || next.top < 0 || next.bottom < 0 ||
+          !Number.isFinite(next.top) || !Number.isFinite(next.bottom)) return;
+      if (insets?.top === next.top && insets?.bottom === next.bottom) return;
+      insets = next;
+      root.style.setProperty('--jiten-inset-top', `${insets.top}px`);
+      root.style.setProperty('--jiten-inset-bottom', `${insets.bottom}px`);
+      root.classList.add('jiten-insets');
+      schedule();
+    } catch (_) {
+      // The platform bridge may be starting up or navigating away.
+    }
+  };
 
   function backgroundAt(x, y, styles) {
     pixel.fillStyle = 'white';
@@ -33,14 +103,32 @@
 
   let timer;
   let lastSent;
+  function paint(bar, color, frosted) {
+    const hex = color.toString(16).padStart(6, '0');
+    const state = `${hex}:${frosted}`;
+    if (bar.dataset.paint === state) return;
+    bar.dataset.paint = state;
+    bar.toggleAttribute('data-frosted', frosted);
+    bar.style.backgroundColor = `#${hex}${frosted ? 'a8' : ''}`;
+  }
+
   function sample() {
     timer = undefined;
     const bridge = window.flutter_inappwebview;
-    if (!bridge?.callHandler || !innerWidth || !innerHeight) return;
+    if (!bridge?.callHandler || !insets || !innerWidth || !innerHeight) return;
+
+    const scroll = document.scrollingElement || root;
+    const atTop = scroll.scrollTop <= 2;
+    const atBottom = scroll.scrollTop + scroll.clientHeight >= scroll.scrollHeight - 2;
+    const topY = atTop ? insets.top + 1 : insets.top / 2;
+    const bottomY = atBottom ? innerHeight - insets.bottom - 2 : innerHeight - insets.bottom / 2;
+    const visibleY = (y) => Math.min(innerHeight - 1, Math.max(0, y));
 
     const styles = new Map();
-    const top = edgeColor(innerWidth, Math.min(1, innerHeight / 2), styles);
-    const bottom = edgeColor(innerWidth, Math.max(0, innerHeight - 2), styles);
+    const top = edgeColor(innerWidth, visibleY(topY), styles);
+    const bottom = edgeColor(innerWidth, visibleY(bottomY), styles);
+    paint(topBar, top, !atTop && !reduceTransparency.matches);
+    paint(bottomBar, bottom, !atBottom && !reduceTransparency.matches);
     const key = `${top}:${bottom}`;
     if (lastSent === key) return;
     lastSent = key;
@@ -52,17 +140,21 @@
   }
 
   function schedule() {
-    if (timer === undefined) timer = setTimeout(sample, 50);
+    if (timer === undefined) timer = setTimeout(sample, 32);
   }
 
-  window.addEventListener('flutterInAppWebViewPlatformReady', schedule);
-  window.addEventListener('pageshow', schedule);
-  window.addEventListener('resize', schedule);
+  window.addEventListener('flutterInAppWebViewPlatformReady', window.__jitenRefreshInsets);
+  window.addEventListener('pageshow', window.__jitenRefreshInsets);
+  window.addEventListener('resize', () => {
+    window.__jitenRefreshInsets();
+    schedule();
+  });
   window.addEventListener('scroll', schedule, { capture: true, passive: true });
   document.addEventListener('load', schedule, true);
   document.addEventListener('transitionend', schedule, true);
+  reduceTransparency.addEventListener('change', schedule);
   new MutationObserver(schedule).observe(document.documentElement, {
     subtree: true, childList: true, attributes: true, attributeFilter: ['class', 'style'],
   });
-  schedule();
+  window.__jitenRefreshInsets();
 })();
