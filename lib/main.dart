@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:collection';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:audio_session/audio_session.dart';
@@ -94,11 +95,43 @@ const String _nativeAudioBridgeScript = r'''
     return btoa(out);
   }
 
+  function diag(msg) {
+    try {
+      if (window.flutter_inappwebview && window.flutter_inappwebview.callHandler) {
+        window.flutter_inappwebview.callHandler('jitenNativeAudioDiag', { msg: String(msg).slice(0, 120) });
+      }
+    } catch (e) {}
+  }
+
+  function schemeOf(u) {
+    var i = u.indexOf(':');
+    return i > 0 ? u.slice(0, i + 1) : '?';
+  }
+
+  // .src (property) is read first: Jiten's shared TTS element gets its
+  // src assigned via the property just before play(), and currentSrc
+  // may still be empty while resource selection runs.
   function sourceUrl(el) {
-    var u = el.currentSrc || el.getAttribute('src') || '';
+    var u = '';
+    try { u = el.src || ''; } catch (e) {}
+    if (!u) { try { u = el.currentSrc || ''; } catch (e) {} }
+    if (!u) { u = el.getAttribute('src') || ''; }
     if (u) { return u; }
     var s = el.querySelector('source');
     return s ? (s.getAttribute('src') || '') : '';
+  }
+
+  // Bounded wait for a src to appear (<=500ms): play() can be called
+  // in the same tick as the src assignment. Not continuous polling.
+  async function waitForSrc(el) {
+    var url = sourceUrl(el);
+    if (url) { return url; }
+    for (var i = 0; i < 10; i++) {
+      await new Promise(function (r) { setTimeout(r, 50); });
+      url = sourceUrl(el);
+      if (url) { return url; }
+    }
+    return '';
   }
 
   function clearPending(id) {
@@ -115,6 +148,7 @@ const String _nativeAudioBridgeScript = r'''
   function finishNative(id, completed) {
     var p = clearPending(id);
     if (!p) { return; }
+    diag(id + ': done completed=' + !!completed);
     bridge.states.delete(p.el);
     if (completed) {
       try {
@@ -155,28 +189,71 @@ const String _nativeAudioBridgeScript = r'''
     try { el.dispatchEvent(new Event('pause')); } catch (e) {}
   }
 
+  async function sendBytes(el, id, buf, contentType) {
+    var ok = await window.flutter_inappwebview.callHandler('jitenNativeAudio', {
+      id: id,
+      base64: base64Encode(buf),
+      contentType: contentType,
+      volume: (typeof el.volume === 'number' ? el.volume : 1),
+      rate: (typeof el.playbackRate === 'number' ? el.playbackRate : 1),
+      loop: !!el.loop
+    });
+    diag(id + ': handler=' + ok);
+    return ok === true;
+  }
+
   async function tryNative(el, id) {
     try {
-      var url = sourceUrl(el);
-      if (!url) { return false; }
-      if (!window.flutter_inappwebview || !window.flutter_inappwebview.callHandler) { return false; }
-      var resp = await fetch(url, { credentials: 'include' });
-      if (!resp || !resp.ok) { return false; }
-      var buf = await resp.arrayBuffer();
-      if (!buf || buf.byteLength === 0 || buf.byteLength > 2 * 1024 * 1024) { return false; }
-      var contentType = '';
-      try { contentType = resp.headers.get('content-type') || ''; } catch (e) {}
+      var url = await waitForSrc(el);
+      if (!url) { diag(id + ': empty-url'); return false; }
+      if (!window.flutter_inappwebview || !window.flutter_inappwebview.callHandler) { diag(id + ': no-bridge'); return false; }
+      diag(id + ': play ' + schemeOf(url));
+      var isHttp = /^https?:/i.test(url);
+      // blob:/data: URLs can only be read in-page; Flutter cannot
+      // fetch them. http(s) URLs are tried in-page first (cookies /
+      // same-origin), then by Dart download (no CORS restriction).
+      try {
+        var resp = await fetch(url, { credentials: 'include' });
+        if (resp && resp.ok) {
+          var buf = await resp.arrayBuffer();
+          if (!buf || buf.byteLength === 0) { diag(id + ': fetch-empty'); return false; }
+          if (buf.byteLength > 2 * 1024 * 1024) { diag(id + ': oversize'); return false; }
+          var contentType = '';
+          try { contentType = resp.headers.get('content-type') || ''; } catch (e) {}
+          return await sendBytes(el, id, buf, contentType);
+        }
+        diag(id + ': fetch-status-' + (resp ? resp.status : '?'));
+      } catch (e) {
+        diag(id + ': fetch-failed ' + (e && e.name ? e.name : 'Error'));
+      }
+      if (!isHttp) { return false; }
+      diag(id + ': flutter-download ' + schemeOf(url));
       var ok = await window.flutter_inappwebview.callHandler('jitenNativeAudio', {
         id: id,
-        base64: base64Encode(buf),
-        contentType: contentType,
+        url: url,
+        downloadInFlutter: true,
         volume: (typeof el.volume === 'number' ? el.volume : 1),
         rate: (typeof el.playbackRate === 'number' ? el.playbackRate : 1),
         loop: !!el.loop
       });
+      diag(id + ': flutter-download handler=' + ok);
       return ok === true;
-    } catch (e) { return false; }
+    } catch (e) { diag(id + ': tryNative-error ' + (e && e.name ? e.name : 'Error')); return false; }
   }
+
+  // speechSynthesis is a separate path (system-TTS voices): no
+  // <audio> element is involved, so the bridge cannot intercept it.
+  // Log it so the diagnostic readout can tell the paths apart.
+  try {
+    if (window.speechSynthesis && !window.__jitenSpeechDiag) {
+      window.__jitenSpeechDiag = true;
+      var origSpeak = window.speechSynthesis.speak.bind(window.speechSynthesis);
+      window.speechSynthesis.speak = function (u) {
+        diag('speechSynthesis used');
+        return origSpeak(u);
+      };
+    }
+  } catch (e) {}
 
   var origPlay = HTMLAudioElement.prototype.play;
   var origPause = HTMLAudioElement.prototype.pause;
@@ -200,6 +277,7 @@ const String _nativeAudioBridgeScript = r'''
         // Fallback: play through the WebKit element as before.
         // 'playback' page session keeps it audible with the
         // silent switch on (but it may pause other audio).
+        diag(id + ': fallback element');
         bridge.states.set(el, { mode: 'fallback' });
         try { return await origPlay.call(el); }
         finally { bridge.states.delete(el); }
@@ -308,6 +386,27 @@ class _JitenWrapperAppState extends State<JitenWrapperApp>
   /// fires on every loop iteration and must not end the clip).
   bool _nativeLooping = false;
 
+  /// Last diagnostic events from the JS bridge / native playback,
+  /// shown in the bottom overlay so the user can report which path
+  /// each clip took. Schemes only — never full URLs or clip bytes.
+  final List<String> _diagEvents = [];
+
+  void _addDiag(String msg) {
+    final String stamp =
+        DateTime.now().toIso8601String().substring(11, 19);
+    _diagEvents.add('$stamp $msg');
+    if (_diagEvents.length > 3) {
+      _diagEvents.removeRange(0, _diagEvents.length - 3);
+    }
+    if (mounted) {
+      setState(() {});
+    }
+  }
+
+  String get _diagText => _diagEvents.isEmpty
+      ? 'audio diag: waiting for a clip…'
+      : _diagEvents.join('\n');
+
   @override
   void initState() {
     super.initState();
@@ -364,15 +463,58 @@ class _JitenWrapperAppState extends State<JitenWrapperApp>
   Future<void> _notifyNativeDone(String id, {required bool completed}) async {
     final InAppWebViewController? controller = _webViewController;
     if (controller == null) {
+      _addDiag('notify-no-controller $id');
       return;
     }
     try {
+      // MUST run in ContentWorld.PAGE: the bridge function
+      // window.__jitenNativeAudioDone is defined by the document-start
+      // UserScript in the page world. The default (DEFAULT_CLIENT)
+      // world cannot see it, so v0.1.4's notification silently did
+      // nothing and the play() promise only resolved via watchdog.
       await controller.evaluateJavascript(
         source:
             'window.__jitenNativeAudioDone && window.__jitenNativeAudioDone(${jsonEncode(id)}, ${completed ? 'true' : 'false'})',
+        contentWorld: ContentWorld.PAGE,
       );
+      _addDiag('notify-done-sent $id');
     } catch (_) {
       // Page gone or bridge not installed; nothing to notify.
+      _addDiag('notify-done-failed $id');
+    }
+  }
+
+  /// Download clip bytes natively (no CORS restriction in Dart code).
+  /// Only for http(s) URLs — signed URLs carry auth in the query.
+  /// Enforces the same ~2MB size guard as the JS path.
+  Future<({Uint8List bytes, String? contentType})> _downloadBytes(
+    String url,
+  ) async {
+    final HttpClient client = HttpClient();
+    try {
+      final HttpClientRequest request = await client
+          .getUrl(Uri.parse(url))
+          .timeout(const Duration(seconds: 15));
+      request.followRedirects = true;
+      request.maxRedirects = 5;
+      final HttpClientResponse response =
+          await request.close().timeout(const Duration(seconds: 15));
+      if (response.statusCode < 200 || response.statusCode >= 300) {
+        throw HttpException('status ${response.statusCode}');
+      }
+      final List<int> chunks = <int>[];
+      await for (final List<int> chunk in response) {
+        chunks.addAll(chunk);
+        if (chunks.length > 2 * 1024 * 1024) {
+          throw const HttpException('oversize');
+        }
+      }
+      return (
+        bytes: Uint8List.fromList(chunks),
+        contentType: response.headers.contentType?.mimeType,
+      );
+    } finally {
+      client.close();
     }
   }
 
@@ -382,13 +524,42 @@ class _JitenWrapperAppState extends State<JitenWrapperApp>
   Future<bool> _playNative(Map<String, dynamic> data) async {
     try {
       final Object? rawId = data['id'];
-      final Object? rawBase64 = data['base64'];
-      if (rawId is! String || rawBase64 is! String) {
+      if (rawId is! String) {
         return false;
       }
-      final Uint8List bytes = base64Decode(rawBase64);
-      if (bytes.isEmpty || bytes.length > 2 * 1024 * 1024) {
-        return false;
+      final Uint8List bytes;
+      String? contentType =
+          (data['contentType'] as String?)?.split(';').first.trim();
+      if (data['downloadInFlutter'] == true) {
+        // Native download path for http(s) URLs whose in-page fetch
+        // failed (e.g. no CORS headers). Never used for blob:/data:.
+        final Object? rawUrl = data['url'];
+        if (rawUrl is! String ||
+            !(rawUrl.startsWith('https://') ||
+                rawUrl.startsWith('http://'))) {
+          _addDiag('download-rejected $rawId');
+          return false;
+        }
+        _addDiag('flutter-download start $rawId');
+        final ({Uint8List bytes, String? contentType}) downloaded =
+            await _downloadBytes(rawUrl);
+        if (downloaded.bytes.isEmpty ||
+            downloaded.bytes.length > 2 * 1024 * 1024) {
+          _addDiag('flutter-download oversize/empty $rawId');
+          return false;
+        }
+        bytes = downloaded.bytes;
+        contentType ??= downloaded.contentType;
+        _addDiag('flutter-download ok $rawId');
+      } else {
+        final Object? rawBase64 = data['base64'];
+        if (rawBase64 is! String) {
+          return false;
+        }
+        bytes = base64Decode(rawBase64);
+        if (bytes.isEmpty || bytes.length > 2 * 1024 * 1024) {
+          return false;
+        }
       }
       final double volume =
           ((data['volume'] as num?)?.toDouble() ?? 1.0).clamp(0.0, 1.0);
@@ -410,8 +581,7 @@ class _JitenWrapperAppState extends State<JitenWrapperApp>
       );
       await _nativePlayer.setVolume(volume);
       await _nativePlayer.setPlaybackRate(rate);
-      String? mimeType =
-          (data['contentType'] as String?)?.split(';').first.trim();
+      String? mimeType = contentType;
       if (mimeType == null || !mimeType.startsWith('audio/')) {
         mimeType = null;
       }
@@ -419,10 +589,12 @@ class _JitenWrapperAppState extends State<JitenWrapperApp>
         BytesSource(bytes, mimeType: mimeType),
         ctx: _nativeAudioContext,
       );
+      _addDiag('native-started $rawId');
       return true;
     } catch (_) {
       _activeNativeId = null;
       _nativeLooping = false;
+      _addDiag('native-failed');
       return false;
     }
   }
@@ -523,6 +695,10 @@ class _JitenWrapperAppState extends State<JitenWrapperApp>
                     injectionTime:
                         UserScriptInjectionTime.AT_DOCUMENT_START,
                     forMainFrameOnly: true,
+                    // Explicit: the bridge patches page prototypes and
+                    // defines window.__jitenNativeAudioDone in the
+                    // page's own JS world.
+                    contentWorld: ContentWorld.PAGE,
                   ),
                 ]),
                 onWebViewCreated: (controller) {
@@ -536,6 +712,19 @@ class _JitenWrapperAppState extends State<JitenWrapperApp>
                       return _playNative(
                         Map<String, dynamic>.from(args.first as Map),
                       );
+                    },
+                  );
+                  controller.addJavaScriptHandler(
+                    handlerName: 'jitenNativeAudioDiag',
+                    callback: (List<dynamic> args) async {
+                      if (args.isNotEmpty && args.first is Map) {
+                        final Object? msg =
+                            (args.first as Map)['msg'];
+                        if (msg is String && msg.isNotEmpty) {
+                          _addDiag(msg);
+                        }
+                      }
+                      return true;
                     },
                   );
                   controller.addJavaScriptHandler(
@@ -556,9 +745,12 @@ class _JitenWrapperAppState extends State<JitenWrapperApp>
                 },
                 onLoadStop: (controller, url) async {
                   // Backup re-assert of 'playback' after each load.
+                  // PAGE world: navigator.audioSession is page state
+                  // set by the bridge script in the page world.
                   try {
                     await controller.evaluateJavascript(
                       source: _playbackSessionReassert,
+                      contentWorld: ContentWorld.PAGE,
                     );
                   } catch (_) {
                     // Audio injection is best-effort; never break loads.
@@ -587,6 +779,33 @@ class _JitenWrapperAppState extends State<JitenWrapperApp>
                 onCloseWindow: (controller) {
                   _closePopup();
                 },
+              ),
+            ),
+            // Diagnostic readout (v0.1.5 only): thin strip in the
+            // bottom black-bar area, newest of the last 3 events.
+            // IgnorePointer so it never intercepts review taps.
+            Positioned(
+              left: 0,
+              right: 0,
+              bottom: 0,
+              child: IgnorePointer(
+                child: Container(
+                  color: const Color(0xCC000000),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 3,
+                  ),
+                  child: Text(
+                    _diagText,
+                    maxLines: 3,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      color: Colors.white70,
+                      fontSize: 10,
+                      height: 1.3,
+                    ),
+                  ),
+                ),
               ),
             ),
             if (popupAction != null)
