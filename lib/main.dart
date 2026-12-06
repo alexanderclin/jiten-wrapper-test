@@ -12,21 +12,25 @@ const MethodChannel _audio = MethodChannel('jiten/audio');
 const String _site = 'https://jiten.moe';
 const int _maxClipBytes = 5 * 1024 * 1024; // Jiten's card upload limit.
 
-/// Light-content status bar (white icons) for the black top bar, shared
-/// by the one-time main() call and the AnnotatedRegion in the widget
-/// tree (which re-applies it on rebuilds).
-const SystemUiOverlayStyle _lightStatusBarStyle = SystemUiOverlayStyle(
-  statusBarColor: Colors.transparent,
-  statusBarIconBrightness: Brightness.light,
-  statusBarBrightness: Brightness.dark,
-  systemNavigationBarColor: Colors.transparent,
-);
+const Color _initialTopColor = Color(0xFF312E81);
+
+SystemUiOverlayStyle _systemBarStyle(Color top) {
+  final useDarkIcons = top.computeLuminance() >= 0.179;
+  return SystemUiOverlayStyle(
+    statusBarColor: Colors.transparent,
+    statusBarIconBrightness: useDarkIcons ? Brightness.dark : Brightness.light,
+    statusBarBrightness: useDarkIcons ? Brightness.light : Brightness.dark,
+    systemNavigationBarColor: Colors.transparent,
+  );
+}
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
-  SystemChrome.setSystemUIOverlayStyle(_lightStatusBarStyle);
+  SystemChrome.setSystemUIOverlayStyle(_systemBarStyle(_initialTopColor));
   final bridge = await rootBundle.loadString('assets/jiten_audio.js');
+  final safeAreaScript =
+      await rootBundle.loadString('assets/jiten_safe_area.js');
   final opusLoader =
       await rootBundle.loadString('assets/opus/opus-stream-decoder.js');
   final opusBinary =
@@ -35,7 +39,7 @@ Future<void> main() async {
     opusBinary.offsetInBytes,
     opusBinary.lengthInBytes,
   ));
-  runApp(JitenWrapperApp(audioScript: '''
+  runApp(JitenWrapperApp(safeAreaScript: safeAreaScript, audioScript: '''
 (function () {
   if (location.origin !== '$_site') return;
   let opusDecoder;
@@ -51,9 +55,14 @@ Future<void> main() async {
 }
 
 class JitenWrapperApp extends StatefulWidget {
-  const JitenWrapperApp({required this.audioScript, super.key});
+  const JitenWrapperApp({
+    required this.audioScript,
+    required this.safeAreaScript,
+    super.key,
+  });
 
   final String audioScript;
+  final String safeAreaScript;
 
   @override
   State<JitenWrapperApp> createState() => _JitenWrapperAppState();
@@ -66,6 +75,7 @@ class _JitenWrapperAppState extends State<JitenWrapperApp>
   String? _requestedId;
   HttpClient? _download;
   bool _isJitenPage = false;
+  final _pageColors = ValueNotifier<({Color top, Color bottom})?>(null);
 
   @override
   void initState() {
@@ -78,6 +88,7 @@ class _JitenWrapperAppState extends State<JitenWrapperApp>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _audio.setMethodCallHandler(null);
+    _pageColors.dispose();
     unawaited(_stopAudio());
     super.dispose();
   }
@@ -215,6 +226,25 @@ class _JitenWrapperAppState extends State<JitenWrapperApp>
     });
   }
 
+  bool _handlePageColors(List<dynamic> args) {
+    if (!mounted || !_isJitenPage || args.length != 2) return false;
+    final top = args[0];
+    final bottom = args[1];
+    if (top is! int ||
+        bottom is! int ||
+        top < 0 ||
+        top > 0xFFFFFF ||
+        bottom < 0 ||
+        bottom > 0xFFFFFF) {
+      return false;
+    }
+    _pageColors.value = (
+      top: Color(0xFF000000 | top),
+      bottom: Color(0xFF000000 | bottom),
+    );
+    return true;
+  }
+
   InAppWebViewSettings _mainSettings() {
     return InAppWebViewSettings(
       javaScriptEnabled: true,
@@ -222,10 +252,6 @@ class _JitenWrapperAppState extends State<JitenWrapperApp>
       allowsInlineMediaPlayback: true,
       allowsBackForwardNavigationGestures: true,
       useShouldOverrideUrlLoading: true,
-      // Color shown behind the page when scrolling past its bounds
-      // (overscroll bounce) and during load: black, matching the
-      // top bar. No site-color matching.
-      underPageBackgroundColor: const Color(0xFF000000),
       // Google Identity Services opens its account picker / consent
       // flow with window.open(). Without these, the popup request is
       // ignored and sign-in stalls on a white page.
@@ -254,114 +280,141 @@ class _JitenWrapperAppState extends State<JitenWrapperApp>
     return MaterialApp(
       title: 'Jiten',
       debugShowCheckedModeBanner: false,
-      home: AnnotatedRegion<SystemUiOverlayStyle>(
-        // Own the light status-bar style in the widget tree so it is
-        // re-applied on rebuilds, not only once in main().
-        value: _lightStatusBarStyle,
-        child: Scaffold(
-          // Solid black: visible in the top and bottom safe-area
-          // insets (the black bars) and while the page loads. No white,
-          // no site color.
-          backgroundColor: const Color(0xFF000000),
-          extendBody: true,
-          body: Stack(
-            children: [
-              SafeArea(
-                top: true,
-                bottom: true,
-                child: InAppWebView(
-                  initialUrlRequest: URLRequest(
-                    url: WebUri('https://jiten.moe/'),
-                  ),
-                  initialSettings: _mainSettings(),
-                  // Native audio bridge injection, main WebView only.
-                  // Not added to the Google popup WebView.
-                  initialUserScripts: UnmodifiableListView<UserScript>([
-                    UserScript(
-                      source: widget.audioScript,
-                      injectionTime: UserScriptInjectionTime.AT_DOCUMENT_START,
-                      forMainFrameOnly: true,
-                      // Explicit: the bridge patches page prototypes and
-                      // defines window.__jitenNativeAudioDone in the
-                      // page's own JS world.
-                      contentWorld: ContentWorld.PAGE,
-                    ),
-                  ]),
-                  onWebViewCreated: (controller) {
-                    _webViewController = controller;
-                    controller.addJavaScriptHandler(
-                      handlerName: 'jitenAudio',
-                      callback: _handleAudio,
-                    );
-                  },
-                  onLoadStart: (controller, url) {
-                    _isJitenPage =
-                        url?.scheme == 'https' && url?.origin == _site;
-                    unawaited(_stopAudio());
-                  },
-                  onWebContentProcessDidTerminate: (_) {
-                    _isJitenPage = false;
-                    unawaited(_stopAudio());
-                  },
-                  shouldOverrideUrlLoading:
-                      (controller, navigationAction) async {
-                    // Keep all navigation inside the WebView so Jiten login
-                    // and in-site links keep working.
-                    return NavigationActionPolicy.ALLOW;
-                  },
-                  onCreateWindow: (controller, createWindowAction) async {
-                    // Claim the popup and show it as a full-screen overlay
-                    // backed by a second WebView bound to this windowId.
-                    // The windowId (not the URL) preserves the JavaScript
-                    // window.opener link, so the popup can report the
-                    // Google credential back to the main page.
-                    if (!mounted) {
-                      return false;
-                    }
-                    setState(() {
-                      _popupAction = createWindowAction;
-                    });
-                    return true;
-                  },
-                  onCloseWindow: (controller) {
-                    _closePopup();
-                  },
-                ),
-              ),
-              if (popupAction != null)
-                Positioned.fill(
-                  child: Scaffold(
-                    extendBody: true,
-                    appBar: AppBar(
-                      title: const Text('Sign in'),
-                      leading: IconButton(
-                        icon: const Icon(Icons.close),
-                        tooltip: 'Close',
-                        onPressed: _closePopup,
+      home: Scaffold(
+        extendBody: true,
+        body: Stack(
+          children: [
+            Positioned.fill(
+              child: ValueListenableBuilder(
+                valueListenable: _pageColors,
+                builder: (context, colors, child) {
+                  final top = colors?.top ?? _initialTopColor;
+                  final bottom = colors?.bottom ??
+                      (MediaQuery.platformBrightnessOf(context) ==
+                              Brightness.dark
+                          ? Colors.black
+                          : const Color(0xFFFAFAFA));
+                  return AnnotatedRegion<SystemUiOverlayStyle>(
+                    value: _systemBarStyle(top),
+                    child: ColoredBox(
+                      color: bottom,
+                      child: Align(
+                        alignment: Alignment.topCenter,
+                        child: Container(
+                          color: top,
+                          width: double.infinity,
+                          height: MediaQuery.paddingOf(context).top,
+                        ),
                       ),
                     ),
-                    // No SafeArea: the popup WebView extends to the
-                    // bottom screen edge (no bottom bar).
-                    body: InAppWebView(
-                      // A distinct key per windowId: a fresh popup must
-                      // get a fresh native WebView bound to its windowId.
-                      key: ValueKey('popup-${popupAction.windowId}'),
-                      windowId: popupAction.windowId,
-                      initialSettings: _popupSettings(),
-                      shouldOverrideUrlLoading:
-                          (controller, navigationAction) async {
-                        return NavigationActionPolicy.ALLOW;
-                      },
-                      onCloseWindow: (controller) {
-                        // window.close() from the popup page (e.g. after
-                        // a successful Google sign-in) dismisses it.
-                        _closePopup();
-                      },
+                  );
+                },
+              ),
+            ),
+            SafeArea(
+              top: true,
+              bottom: true,
+              child: InAppWebView(
+                initialUrlRequest: URLRequest(
+                  url: WebUri('https://jiten.moe/'),
+                ),
+                initialSettings: _mainSettings(),
+                // Native audio bridge injection, main WebView only.
+                // Not added to the Google popup WebView.
+                initialUserScripts: UnmodifiableListView<UserScript>([
+                  UserScript(
+                    source: widget.audioScript,
+                    injectionTime: UserScriptInjectionTime.AT_DOCUMENT_START,
+                    forMainFrameOnly: true,
+                    // Explicit: the bridge patches page prototypes and
+                    // defines window.__jitenNativeAudioDone in the
+                    // page's own JS world.
+                    contentWorld: ContentWorld.PAGE,
+                  ),
+                  UserScript(
+                    source: widget.safeAreaScript,
+                    injectionTime: UserScriptInjectionTime.AT_DOCUMENT_END,
+                    forMainFrameOnly: true,
+                    contentWorld: ContentWorld.PAGE,
+                  ),
+                ]),
+                onWebViewCreated: (controller) {
+                  _webViewController = controller;
+                  controller.addJavaScriptHandler(
+                    handlerName: 'jitenAudio',
+                    callback: _handleAudio,
+                  );
+                  controller.addJavaScriptHandler(
+                    handlerName: 'jitenSafeArea',
+                    callback: _handlePageColors,
+                  );
+                },
+                onLoadStart: (controller, url) {
+                  _isJitenPage = url?.scheme == 'https' && url?.origin == _site;
+                  unawaited(_stopAudio());
+                },
+                onWebContentProcessDidTerminate: (_) {
+                  _isJitenPage = false;
+                  if (mounted) _pageColors.value = null;
+                  unawaited(_stopAudio());
+                },
+                shouldOverrideUrlLoading: (controller, navigationAction) async {
+                  // Keep all navigation inside the WebView so Jiten login
+                  // and in-site links keep working.
+                  return NavigationActionPolicy.ALLOW;
+                },
+                onCreateWindow: (controller, createWindowAction) async {
+                  // Claim the popup and show it as a full-screen overlay
+                  // backed by a second WebView bound to this windowId.
+                  // The windowId (not the URL) preserves the JavaScript
+                  // window.opener link, so the popup can report the
+                  // Google credential back to the main page.
+                  if (!mounted) {
+                    return false;
+                  }
+                  setState(() {
+                    _popupAction = createWindowAction;
+                  });
+                  return true;
+                },
+                onCloseWindow: (controller) {
+                  _closePopup();
+                },
+              ),
+            ),
+            if (popupAction != null)
+              Positioned.fill(
+                child: Scaffold(
+                  extendBody: true,
+                  appBar: AppBar(
+                    title: const Text('Sign in'),
+                    leading: IconButton(
+                      icon: const Icon(Icons.close),
+                      tooltip: 'Close',
+                      onPressed: _closePopup,
                     ),
                   ),
+                  // No SafeArea: the popup WebView extends to the
+                  // bottom screen edge (no bottom bar).
+                  body: InAppWebView(
+                    // A distinct key per windowId: a fresh popup must
+                    // get a fresh native WebView bound to its windowId.
+                    key: ValueKey('popup-${popupAction.windowId}'),
+                    windowId: popupAction.windowId,
+                    initialSettings: _popupSettings(),
+                    shouldOverrideUrlLoading:
+                        (controller, navigationAction) async {
+                      return NavigationActionPolicy.ALLOW;
+                    },
+                    onCloseWindow: (controller) {
+                      // window.close() from the popup page (e.g. after
+                      // a successful Google sign-in) dismisses it.
+                      _closePopup();
+                    },
+                  ),
                 ),
-            ],
-          ),
+              ),
+          ],
         ),
       ),
     );

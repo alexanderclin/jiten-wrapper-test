@@ -52,16 +52,11 @@ jobs:
           rsync -a --delete branding/AppIcon.appiconset/ "$ICON_SET/"
           /usr/libexec/PlistBuddy -c "Print :CFBundleDisplayName" "$PLIST"
           /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$PLIST" || true
-          # Status-bar icons must be white/light on the black top bar.
-          # UIViewControllerBasedStatusBarAppearance=NO makes the
-          # app-wide UIStatusBarStyle apply regardless of the view
-          # controller (Flutter's own overlay-style call alone did not
-          # take effect on-device in v0.1.2). Add if absent, Set if
-          # present — same pattern as CFBundleDisplayName above.
+          # Let Flutter switch the status-bar icon contrast as the site scrolls.
           if /usr/libexec/PlistBuddy -c "Print :UIViewControllerBasedStatusBarAppearance" "$PLIST" >/dev/null 2>&1; then
-            /usr/libexec/PlistBuddy -c "Set :UIViewControllerBasedStatusBarAppearance false" "$PLIST"
+            /usr/libexec/PlistBuddy -c "Set :UIViewControllerBasedStatusBarAppearance true" "$PLIST"
           else
-            /usr/libexec/PlistBuddy -c "Add :UIViewControllerBasedStatusBarAppearance bool false" "$PLIST"
+            /usr/libexec/PlistBuddy -c "Add :UIViewControllerBasedStatusBarAppearance bool true" "$PLIST"
           fi
           if /usr/libexec/PlistBuddy -c "Print :UIStatusBarStyle" "$PLIST" >/dev/null 2>&1; then
             /usr/libexec/PlistBuddy -c "Set :UIStatusBarStyle UIStatusBarStyleLightContent" "$PLIST"
@@ -105,7 +100,7 @@ jobs:
           cp -R "$APP_PATH" build/ios/iphoneos/Runner.app
           ls -la build/ios/iphoneos/Runner.app
           /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" build/ios/iphoneos/Runner.app/Info.plist
-          echo "--- built-app status-bar keys (must be present for v0.1.3) ---"
+          echo "--- built-app status-bar keys ---"
           /usr/libexec/PlistBuddy -c "Print :UIViewControllerBasedStatusBarAppearance" build/ios/iphoneos/Runner.app/Info.plist || echo "MISSING UIViewControllerBasedStatusBarAppearance"
           /usr/libexec/PlistBuddy -c "Print :UIStatusBarStyle" build/ios/iphoneos/Runner.app/Info.plist || echo "MISSING UIStatusBarStyle"
 
