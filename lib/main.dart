@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 
 import 'package:audio_session/audio_session.dart';
 import 'package:flutter/material.dart';
@@ -30,6 +31,35 @@ Future<void> configureAudioSession() async {
     // Audio session setup is best-effort for this test build.
   }
 }
+
+/// Injected into the main WebView at document start (main frame only).
+/// Sets the page audio session to 'ambient' so Jiten's Web Audio /
+/// HTML audio can mix with other apps' audio instead of taking the
+/// playback session and pausing it. Re-asserted on pageshow and on
+/// visibilitychange (when visible) so SPA navigation and page
+/// lifecycle events do not silently drop it. No polling, ambient
+/// only — never 'transient' or 'playback'. The native
+/// audio_session configuration above is kept untouched alongside it.
+const String _ambientAudioSessionScript = '''
+(function () {
+  function setAmbient() {
+    if ('audioSession' in navigator) {
+      try { navigator.audioSession.type = 'ambient'; } catch (e) {}
+    }
+  }
+  setAmbient();
+  window.addEventListener('pageshow', setAmbient);
+  document.addEventListener('visibilitychange', function () {
+    if (!document.hidden) { setAmbient(); }
+  });
+})();
+''';
+
+/// Single-shot backup of the same assignment, evaluated from Dart on
+/// onLoadStop. Kept separate from the full script so re-asserting it
+/// does not register duplicate pageshow/visibilitychange listeners.
+const String _ambientAudioSessionReassert =
+    "if ('audioSession' in navigator) { try { navigator.audioSession.type = 'ambient'; } catch (e) {} }";
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -149,6 +179,26 @@ class _JitenWrapperAppState extends State<JitenWrapperApp>
                   url: WebUri('https://jiten.moe/'),
                 ),
                 initialSettings: _mainSettings(),
+                // Ambient audio-session injection, main WebView only.
+                // Not added to the Google popup WebView.
+                initialUserScripts: UnmodifiableListView<UserScript>([
+                  UserScript(
+                    source: _ambientAudioSessionScript,
+                    injectionTime:
+                        UserScriptInjectionTime.AT_DOCUMENT_START,
+                    forMainFrameOnly: true,
+                  ),
+                ]),
+                onLoadStop: (controller, url) async {
+                  // Backup re-assert of 'ambient' after each load.
+                  try {
+                    await controller.evaluateJavascript(
+                      source: _ambientAudioSessionReassert,
+                    );
+                  } catch (_) {
+                    // Audio injection is best-effort; never break loads.
+                  }
+                },
                 shouldOverrideUrlLoading:
                     (controller, navigationAction) async {
                   // Keep all navigation inside the WebView so Jiten login
