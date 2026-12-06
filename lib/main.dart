@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:audio_session/audio_session.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 
 /// Configure the iOS audio session so WebView audio mixes with other
@@ -32,6 +33,21 @@ Future<void> configureAudioSession() async {
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  // Edge-to-edge: the WebView extends under the status bar and home
+  // indicator instead of being inset by SafeArea (which showed as
+  // white bars). The site itself fills the top of the screen.
+  SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+  // Jiten's header bar is dark indigo (#312e81, see main.css
+  // .app-header-bar) with white text in both site themes, so the
+  // status-bar icons must be light to stay readable over it.
+  SystemChrome.setSystemUIOverlayStyle(
+    const SystemUiOverlayStyle(
+      statusBarColor: Colors.transparent,
+      statusBarIconBrightness: Brightness.light,
+      statusBarBrightness: Brightness.dark,
+      systemNavigationBarColor: Colors.transparent,
+    ),
+  );
   await configureAudioSession();
   runApp(const JitenWrapperApp());
 }
@@ -85,6 +101,11 @@ class _JitenWrapperAppState extends State<JitenWrapperApp>
       allowsInlineMediaPlayback: true,
       allowsBackForwardNavigationGestures: true,
       useShouldOverrideUrlLoading: true,
+      // Color shown behind the page when scrolling past its bounds
+      // (overscroll bounce) and during load. Jiten's header color
+      // (#312e81, .app-header-bar in main.css), so the top never
+      // shows white. No JS injection, no guessed chrome color.
+      underPageBackgroundColor: const Color(0xFF312E81),
       // Google Identity Services opens its account picker / consent
       // flow with window.open(). Without these, the popup request is
       // ignored and sign-in stalls on a white page.
@@ -114,42 +135,45 @@ class _JitenWrapperAppState extends State<JitenWrapperApp>
       title: 'Jiten Test',
       debugShowCheckedModeBanner: false,
       home: Scaffold(
+        // The Scaffold background is only visible while the page
+        // loads; use Jiten's header color so there is no white flash.
+        backgroundColor: const Color(0xFF312E81),
+        extendBody: true,
         body: Stack(
           children: [
-            SafeArea(
-              child: InAppWebView(
-                initialUrlRequest: URLRequest(
-                  url: WebUri('https://jiten.moe/'),
-                ),
-                initialSettings: _mainSettings(),
-                shouldOverrideUrlLoading:
-                    (controller, navigationAction) async {
-                  // Keep all navigation inside the WebView so Jiten login
-                  // and in-site links keep working.
-                  return NavigationActionPolicy.ALLOW;
-                },
-                onCreateWindow: (controller, createWindowAction) async {
-                  // Claim the popup and show it as a full-screen overlay
-                  // backed by a second WebView bound to this windowId.
-                  // The windowId (not the URL) preserves the JavaScript
-                  // window.opener link, so the popup can report the
-                  // Google credential back to the main page.
-                  if (!mounted) {
-                    return false;
-                  }
-                  setState(() {
-                    _popupAction = createWindowAction;
-                  });
-                  return true;
-                },
-                onCloseWindow: (controller) {
-                  _closePopup();
-                },
+            InAppWebView(
+              initialUrlRequest: URLRequest(
+                url: WebUri('https://jiten.moe/'),
               ),
+              initialSettings: _mainSettings(),
+              shouldOverrideUrlLoading:
+                  (controller, navigationAction) async {
+                // Keep all navigation inside the WebView so Jiten login
+                // and in-site links keep working.
+                return NavigationActionPolicy.ALLOW;
+              },
+              onCreateWindow: (controller, createWindowAction) async {
+                // Claim the popup and show it as a full-screen overlay
+                // backed by a second WebView bound to this windowId.
+                // The windowId (not the URL) preserves the JavaScript
+                // window.opener link, so the popup can report the
+                // Google credential back to the main page.
+                if (!mounted) {
+                  return false;
+                }
+                setState(() {
+                  _popupAction = createWindowAction;
+                });
+                return true;
+              },
+              onCloseWindow: (controller) {
+                _closePopup();
+              },
             ),
             if (popupAction != null)
               Positioned.fill(
                 child: Scaffold(
+                  extendBody: true,
                   appBar: AppBar(
                     title: const Text('Sign in'),
                     leading: IconButton(
@@ -158,25 +182,25 @@ class _JitenWrapperAppState extends State<JitenWrapperApp>
                       onPressed: _closePopup,
                     ),
                   ),
-                  body: SafeArea(
-                    child: InAppWebView(
-                      // A distinct key per windowId: a fresh popup must
-                      // get a fresh native WebView bound to its windowId.
-                      key: ValueKey(
-                        'popup-${popupAction.windowId}',
-                      ),
-                      windowId: popupAction.windowId,
-                      initialSettings: _popupSettings(),
-                      shouldOverrideUrlLoading:
-                          (controller, navigationAction) async {
-                        return NavigationActionPolicy.ALLOW;
-                      },
-                      onCloseWindow: (controller) {
-                        // window.close() from the popup page (e.g. after
-                        // a successful Google sign-in) dismisses it.
-                        _closePopup();
-                      },
+                  // No SafeArea: the popup WebView also extends to the
+                  // screen edges, like the main one.
+                  body: InAppWebView(
+                    // A distinct key per windowId: a fresh popup must
+                    // get a fresh native WebView bound to its windowId.
+                    key: ValueKey(
+                      'popup-${popupAction.windowId}',
                     ),
+                    windowId: popupAction.windowId,
+                    initialSettings: _popupSettings(),
+                    shouldOverrideUrlLoading:
+                        (controller, navigationAction) async {
+                      return NavigationActionPolicy.ALLOW;
+                    },
+                    onCloseWindow: (controller) {
+                      // window.close() from the popup page (e.g. after
+                      // a successful Google sign-in) dismisses it.
+                      _closePopup();
+                    },
                   ),
                 ),
               ),
