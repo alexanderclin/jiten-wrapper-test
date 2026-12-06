@@ -1,0 +1,88 @@
+name: Build unsigned IPA
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Show Flutter version
+        run: flutter --version
+
+      - name: Scaffold iOS project (no Flutter on the authoring machine)
+        run: |
+          set -euo pipefail
+          if [ ! -d ios ]; then
+            rm -rf /tmp/jiten-scaffold
+            flutter create --platforms=ios --org com.alexanderclin \
+              --project-name jitenwrapper /tmp/jiten-scaffold
+            cp -R /tmp/jiten-scaffold/ios ./ios
+            cp /tmp/jiten-scaffold/.metadata ./.metadata 2>/dev/null || true
+            echo "Scaffolded ios/ from flutter create:"
+            ls ios/Runner
+          else
+            echo "ios/ already present, keeping it"
+          fi
+
+      - name: Set display name and iOS deployment target
+        run: |
+          set -euo pipefail
+          PLIST=ios/Runner/Info.plist
+          if /usr/libexec/PlistBuddy -c "Print :CFBundleDisplayName" "$PLIST" >/dev/null 2>&1; then
+            /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName Jiten Test" "$PLIST"
+          else
+            /usr/libexec/PlistBuddy -c "Add :CFBundleDisplayName string Jiten Test" "$PLIST"
+          fi
+          /usr/libexec/PlistBuddy -c "Print :CFBundleDisplayName" "$PLIST"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$PLIST" || true
+          sed -i '' -E "s/platform :ios, '[0-9.]+'/platform :ios, '15.0'/" ios/Podfile || true
+          grep -n "platform :ios" ios/Podfile || true
+          sed -i '' -E 's/(IPHONEOS_DEPLOYMENT_TARGET = )[0-9.]+;/\115.0;/' ios/Runner.xcodeproj/project.pbxproj || true
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Analyze (non-blocking)
+        run: flutter analyze || true
+
+      - name: Build unsigned iOS app
+        run: |
+          set -o pipefail
+          flutter build ios --release --no-codesign 2>&1 | tee build.log
+          test -d build/ios/iphoneos/Runner.app || { echo "ERROR: Runner.app not found"; find build/ios -maxdepth 3 | head -40; exit 1; }
+          ls -la build/ios/iphoneos/Runner.app
+          /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" build/ios/iphoneos/Runner.app/Info.plist
+
+      - name: Package unsigned IPA
+        run: |
+          set -euo pipefail
+          rm -rf Payload JitenWrapperTest.ipa
+          mkdir -p Payload
+          cp -R build/ios/iphoneos/Runner.app Payload/
+          /usr/bin/ditto -c -k --sequesterRsrc --keepParent Payload JitenWrapperTest.ipa
+          test -s JitenWrapperTest.ipa || { echo "ERROR: IPA is empty"; exit 1; }
+          echo "--- unzip -l ---"
+          unzip -l JitenWrapperTest.ipa
+          echo "--- size ---"
+          wc -c JitenWrapperTest.ipa
+          echo "--- signing state (unsigned is intended; codesign check is expected to fail) ---"
+          codesign -dv Payload/Runner.app 2>&1 || true
+
+      - name: Upload unsigned IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: jiten-wrapper-test-ipa
+          path: JitenWrapperTest.ipa
+          if-no-files-found: error

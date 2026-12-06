@@ -1,0 +1,7 @@
+.dart_tool/
+.packages
+build/
+ios/Pods/
+ios/.symlinks/
+.pub-cache/
+.pub/
