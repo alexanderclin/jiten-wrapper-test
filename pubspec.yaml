@@ -1,7 +1,7 @@
 name: jitenwrapper
 description: "Minimal Flutter web-wrapper test for jiten.moe: checks whether a native wrapper changes iOS audio-session behavior vs Safari."
 publish_to: "none"
-version: 0.1.7+8
+version: 0.1.8+9
 
 environment:
   sdk: ">=3.4.0 <4.0.0"
@@ -21,3 +21,4 @@ flutter:
   assets:
     - assets/jiten_audio.js
     - assets/opus/
+    - branding/Jiten-icon-LICENSE.txt

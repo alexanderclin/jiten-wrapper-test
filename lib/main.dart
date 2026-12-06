@@ -252,7 +252,7 @@ class _JitenWrapperAppState extends State<JitenWrapperApp>
   Widget build(BuildContext context) {
     final CreateWindowAction? popupAction = _popupAction;
     return MaterialApp(
-      title: 'Jiten Test',
+      title: 'Jiten',
       debugShowCheckedModeBanner: false,
       home: AnnotatedRegion<SystemUiOverlayStyle>(
         // Own the light status-bar style in the widget tree so it is

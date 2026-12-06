@@ -36,15 +36,20 @@ jobs:
             echo "ios/ already present, keeping it"
           fi
 
-      - name: Set display name and iOS deployment target
+      - name: Set app name, icon, and iOS deployment target
         run: |
           set -euo pipefail
           PLIST=ios/Runner/Info.plist
-          if /usr/libexec/PlistBuddy -c "Print :CFBundleDisplayName" "$PLIST" >/dev/null 2>&1; then
-            /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName Jiten Test" "$PLIST"
-          else
-            /usr/libexec/PlistBuddy -c "Add :CFBundleDisplayName string Jiten Test" "$PLIST"
-          fi
+          for key in CFBundleDisplayName CFBundleName; do
+            if /usr/libexec/PlistBuddy -c "Print :$key" "$PLIST" >/dev/null 2>&1; then
+              /usr/libexec/PlistBuddy -c "Set :$key Jiten" "$PLIST"
+            else
+              /usr/libexec/PlistBuddy -c "Add :$key string Jiten" "$PLIST"
+            fi
+          done
+          ICON_SET=ios/Runner/Assets.xcassets/AppIcon.appiconset
+          mkdir -p "$ICON_SET"
+          rsync -a --delete branding/AppIcon.appiconset/ "$ICON_SET/"
           /usr/libexec/PlistBuddy -c "Print :CFBundleDisplayName" "$PLIST"
           /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$PLIST" || true
           # Status-bar icons must be white/light on the black top bar.
@@ -107,15 +112,15 @@ jobs:
       - name: Package unsigned IPA
         run: |
           set -euo pipefail
-          rm -rf Payload JitenWrapperTest.ipa
+          rm -rf Payload Jiten.ipa
           mkdir -p Payload
           cp -R build/ios/iphoneos/Runner.app Payload/
-          /usr/bin/ditto -c -k --sequesterRsrc --keepParent Payload JitenWrapperTest.ipa
-          test -s JitenWrapperTest.ipa || { echo "ERROR: IPA is empty"; exit 1; }
+          /usr/bin/ditto -c -k --sequesterRsrc --keepParent Payload Jiten.ipa
+          test -s Jiten.ipa || { echo "ERROR: IPA is empty"; exit 1; }
           echo "--- unzip -l ---"
-          unzip -l JitenWrapperTest.ipa
+          unzip -l Jiten.ipa
           echo "--- size ---"
-          wc -c JitenWrapperTest.ipa
+          wc -c Jiten.ipa
           echo "--- signing state (unsigned is intended; codesign check is expected to fail) ---"
           codesign -dv Payload/Runner.app 2>&1 || true
 
@@ -123,5 +128,5 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: jiten-wrapper-test-ipa
-          path: JitenWrapperTest.ipa
+          path: Jiten.ipa
           if-no-files-found: error
