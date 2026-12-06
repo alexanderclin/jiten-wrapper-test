@@ -21,9 +21,10 @@ Future<void> configureAudioSession() async {
         avAudioSessionMode: AVAudioSessionMode.defaultMode,
         avAudioSessionRouteSharingPolicy:
             AVAudioSessionRouteSharingPolicy.defaultPolicy,
-        avAudioSessionSetActive: true,
+        avAudioSessionSetActiveOptions: AVAudioSessionSetActiveOptions.none,
       ),
     );
+    await session.setActive(true);
   } catch (_) {
     // Audio session setup is best-effort for this test build.
   }
