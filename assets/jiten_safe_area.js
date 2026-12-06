@@ -31,6 +31,11 @@
     html.jiten-insets #app {
       min-height: calc(100vh - var(--jiten-inset-top) - var(--jiten-inset-bottom));
     }
+    html.jiten-home-backdrop,
+    html.jiten-home-backdrop body {
+      background-color: var(--jiten-home-edge, #312e81);
+    }
+    html.jiten-home-backdrop #app { background-color: var(--jiten-page-bg, Canvas); }
     html.jiten-insets .fixed.bottom-0 { bottom: var(--jiten-inset-bottom); }
     html.jiten-insets .fixed.bottom-4 { bottom: calc(1rem + var(--jiten-inset-bottom)); }
     html.jiten-insets .fixed.top-0,
@@ -73,6 +78,7 @@
   const topBar = makeBar('top');
   const bottomBar = makeBar('bottom');
   const root = document.documentElement;
+  root.classList.toggle('jiten-home-backdrop', location.pathname === '/');
   const reduceTransparency = matchMedia('(prefers-reduced-transparency: reduce)');
   let insets;
   let insetRequest = 0;
@@ -121,16 +127,27 @@
     return middle === right ? right : left;
   }
 
+  function solidBackground(selector) {
+    const element = document.querySelector(selector);
+    if (!element) return;
+    pixel.clearRect(0, 0, 1, 1);
+    pixel.fillStyle = 'transparent';
+    pixel.fillStyle = getComputedStyle(element).backgroundColor;
+    pixel.fillRect(0, 0, 1, 1);
+    const [r, g, b, a] = pixel.getImageData(0, 0, 1, 1).data;
+    if (a === 255) return (r << 16) | (g << 8) | b;
+  }
+
   let timer;
   let lastSent;
   let topEdge;
   let bottomEdge;
 
-  function edgeAt(edge, previous, y, pulling, styles) {
+  function edgeAt(edge, previous, y, pulling, styles, solidColor) {
     // Hit testing an exposed gap can return the dark page background. During
     // rubber-banding, keep the last color sampled inside the content edge.
-    if ((pulling && previous != null) || y < 0 || y >= innerHeight) return previous;
-    const color = edgeColor(innerWidth, y, styles);
+    if (solidColor == null && ((pulling && previous != null) || y < 0 || y >= innerHeight)) return previous;
+    const color = solidColor ?? edgeColor(innerWidth, y, styles);
     if (color !== previous) {
       root.style.setProperty(`--jiten-edge-${edge}`, `#${color.toString(16).padStart(6, '0')}`);
     }
@@ -165,8 +182,14 @@
     const styles = new Map();
     const topY = page.top + insets.top + 1;
     const bottomY = page.bottom - insets.bottom - 2;
-    topEdge = edgeAt('top', topEdge, topY, pullingTop, styles);
-    bottomEdge = edgeAt('bottom', bottomEdge, bottomY, pullingBottom, styles);
+    // The homepage has a full-width header and footer. Read their fills even
+    // when they're off-screen, before a fling can reach either edge.
+    const home = location.pathname === '/';
+    root.classList.toggle('jiten-home-backdrop', home);
+    topEdge = edgeAt('top', topEdge, topY, pullingTop, styles,
+      home ? solidBackground('#app .app-header-bar') : undefined);
+    bottomEdge = edgeAt('bottom', bottomEdge, bottomY, pullingBottom, styles,
+      home ? solidBackground('#app > footer') : undefined);
     const top = (atTop ? topEdge : undefined) ??
       edgeColor(innerWidth, visibleY(atTop ? topY : insets.top / 2), styles);
     const bottom = (atBottom ? bottomEdge : undefined) ??
@@ -178,6 +201,12 @@
     // scroll view bounces, and follow the pull direction on short pages.
     const nearerTop = pullingTop || (!pullingBottom && offset <= maxScroll / 2);
     const overhang = (nearerTop ? topEdge ?? bottomEdge : bottomEdge ?? topEdge) ?? null;
+    if (home && overhang != null) {
+      const backing = `#${overhang.toString(16).padStart(6, '0')}`;
+      if (root.style.getPropertyValue('--jiten-home-edge') !== backing) {
+        root.style.setProperty('--jiten-home-edge', backing);
+      }
+    }
     const key = `${top}:${bottom}:${overhang}`;
     if (lastSent === key) return;
     lastSent = key;

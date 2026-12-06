@@ -76,7 +76,7 @@ class _JitenWrapperAppState extends State<JitenWrapperApp>
   HttpClient? _download;
   bool _isJitenPage = true;
   final _pageColors = ValueNotifier<({Color top, Color bottom})?>(null);
-  Color? _overhangColor;
+  Color? _overhangColor = _initialTopColor;
 
   @override
   void initState() {
@@ -288,7 +288,7 @@ class _JitenWrapperAppState extends State<JitenWrapperApp>
     };
   }
 
-  InAppWebViewSettings _mainSettings({Color? overhangColor}) {
+  InAppWebViewSettings _mainSettings({Color overhangColor = _initialTopColor}) {
     return InAppWebViewSettings(
       javaScriptEnabled: true,
       mediaPlaybackRequiresUserGesture: false,
