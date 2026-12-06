@@ -44,11 +44,21 @@
       z-index: 2147483647;
       pointer-events: none;
     }
-    .jiten-viewport-bar[data-edge="top"] { top: 0; height: var(--jiten-inset-top, 0px); }
-    .jiten-viewport-bar[data-edge="bottom"] { bottom: 0; height: var(--jiten-inset-bottom, 0px); }
+    .jiten-viewport-bar[data-edge="top"] {
+      top: 0;
+      height: var(--jiten-inset-top, 0px);
+      --jiten-frost-direction: to bottom;
+    }
+    .jiten-viewport-bar[data-edge="bottom"] {
+      bottom: 0;
+      height: var(--jiten-inset-bottom, 0px);
+      --jiten-frost-direction: to top;
+    }
     .jiten-viewport-bar[data-frosted] {
-      -webkit-backdrop-filter: blur(18px) saturate(1.25);
-      backdrop-filter: blur(18px) saturate(1.25);
+      -webkit-backdrop-filter: blur(8px);
+      backdrop-filter: blur(8px);
+      -webkit-mask-image: linear-gradient(var(--jiten-frost-direction), black 15%, transparent);
+      mask-image: linear-gradient(var(--jiten-frost-direction), black 15%, transparent);
     }
   `;
   document.head.append(rules);
@@ -133,7 +143,7 @@
     if (bar.dataset.paint === state) return;
     bar.dataset.paint = state;
     bar.toggleAttribute('data-frosted', frosted);
-    bar.style.backgroundColor = `#${hex}${frosted ? 'a8' : ''}`;
+    bar.style.backgroundColor = `#${hex}${frosted ? '38' : ''}`;
   }
 
   function sample() {
