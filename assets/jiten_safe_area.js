@@ -14,9 +14,19 @@
       scroll-padding-top: var(--jiten-inset-top);
       scroll-padding-bottom: var(--jiten-inset-bottom);
     }
-    html.jiten-insets body {
-      padding-top: var(--jiten-inset-top);
-      padding-bottom: var(--jiten-inset-bottom);
+    html.jiten-insets body::before,
+    html.jiten-insets body::after {
+      content: '';
+      display: block;
+      pointer-events: none;
+    }
+    html.jiten-insets body::before {
+      height: var(--jiten-inset-top);
+      background-color: var(--jiten-edge-top, transparent);
+    }
+    html.jiten-insets body::after {
+      height: var(--jiten-inset-bottom);
+      background-color: var(--jiten-edge-bottom, transparent);
     }
     html.jiten-insets #app {
       min-height: calc(100vh - var(--jiten-inset-top) - var(--jiten-inset-bottom));
@@ -103,6 +113,20 @@
 
   let timer;
   let lastSent;
+  let topEdge;
+  let bottomEdge;
+
+  function edgeAt(edge, previous, y, pulling, styles) {
+    // Hit testing an exposed gap can return the dark page background. During
+    // rubber-banding, keep the last color sampled inside the content edge.
+    if ((pulling && previous != null) || y < 0 || y >= innerHeight) return previous;
+    const color = edgeColor(innerWidth, y, styles);
+    if (color !== previous) {
+      root.style.setProperty(`--jiten-edge-${edge}`, `#${color.toString(16).padStart(6, '0')}`);
+    }
+    return color;
+  }
+
   function paint(bar, color, frosted) {
     const hex = color.toString(16).padStart(6, '0');
     const state = `${hex}:${frosted}`;
@@ -118,21 +142,36 @@
     if (!bridge?.callHandler || !insets || !innerWidth || !innerHeight) return;
 
     const scroll = document.scrollingElement || root;
-    const atTop = scroll.scrollTop <= 2;
-    const atBottom = scroll.scrollTop + scroll.clientHeight >= scroll.scrollHeight - 2;
-    const topY = atTop ? insets.top + 1 : insets.top / 2;
-    const bottomY = atBottom ? innerHeight - insets.bottom - 2 : innerHeight - insets.bottom / 2;
+    const offset = scroll.scrollTop;
+    const maxScroll = Math.max(0, scroll.scrollHeight - scroll.clientHeight);
+    const atTop = offset <= 2;
+    const atBottom = offset >= maxScroll - 2;
+    const page = document.body.getBoundingClientRect();
+    const pullingTop = atTop && (offset < -1 || page.top > 2);
+    const pullingBottom = atBottom && (offset > maxScroll + 1 ||
+      (page.height >= innerHeight - 2 && page.bottom < innerHeight - 2));
     const visibleY = (y) => Math.min(innerHeight - 1, Math.max(0, y));
 
     const styles = new Map();
-    const top = edgeColor(innerWidth, visibleY(topY), styles);
-    const bottom = edgeColor(innerWidth, visibleY(bottomY), styles);
+    const topY = page.top + insets.top + 1;
+    const bottomY = page.bottom - insets.bottom - 2;
+    topEdge = edgeAt('top', topEdge, topY, pullingTop, styles);
+    bottomEdge = edgeAt('bottom', bottomEdge, bottomY, pullingBottom, styles);
+    const top = (atTop ? topEdge : undefined) ??
+      edgeColor(innerWidth, visibleY(atTop ? topY : insets.top / 2), styles);
+    const bottom = (atBottom ? bottomEdge : undefined) ??
+      edgeColor(innerWidth, visibleY(atBottom ? bottomY : innerHeight - insets.bottom / 2), styles);
     paint(topBar, top, !atTop && !reduceTransparency.matches);
     paint(bottomBar, bottom, !atBottom && !reduceTransparency.matches);
-    const key = `${top}:${bottom}`;
+
+    // WKWebView has one overhang color. Set it to the nearer edge before the
+    // scroll view bounces, and follow the pull direction on short pages.
+    const nearerTop = pullingTop || (!pullingBottom && offset <= maxScroll / 2);
+    const overhang = (nearerTop ? topEdge ?? bottomEdge : bottomEdge ?? topEdge) ?? null;
+    const key = `${top}:${bottom}:${overhang}`;
     if (lastSent === key) return;
     lastSent = key;
-    bridge.callHandler('jitenSafeArea', top, bottom).then((accepted) => {
+    bridge.callHandler('jitenSafeArea', top, bottom, overhang).then((accepted) => {
       if (!accepted && lastSent === key) lastSent = undefined;
     }).catch(() => {
       if (lastSent === key) lastSent = undefined;

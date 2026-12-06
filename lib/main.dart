@@ -76,6 +76,7 @@ class _JitenWrapperAppState extends State<JitenWrapperApp>
   HttpClient? _download;
   bool _isJitenPage = true;
   final _pageColors = ValueNotifier<({Color top, Color bottom})?>(null);
+  Color? _overhangColor;
 
   @override
   void initState() {
@@ -244,7 +245,7 @@ class _JitenWrapperAppState extends State<JitenWrapperApp>
   }
 
   bool _handlePageColors(List<dynamic> args) {
-    if (!mounted || !_isJitenPage || args.length != 2) return false;
+    if (!mounted || !_isJitenPage || args.length != 3) return false;
     final top = args[0];
     final bottom = args[1];
     if (top is! int ||
@@ -259,7 +260,23 @@ class _JitenWrapperAppState extends State<JitenWrapperApp>
       top: Color(0xFF000000 | top),
       bottom: Color(0xFF000000 | bottom),
     );
+    final overhang = args[2];
+    if (overhang is int && overhang >= 0 && overhang <= 0xFFFFFF) {
+      unawaited(_setOverhangColor(Color(0xFF000000 | overhang)));
+    }
     return true;
+  }
+
+  Future<void> _setOverhangColor(Color color) async {
+    final controller = _webViewController;
+    if (controller == null || _overhangColor == color) return;
+    _overhangColor = color;
+    try {
+      await controller.setSettings(
+          settings: _mainSettings(overhangColor: color));
+    } on PlatformException {
+      if (_overhangColor == color) _overhangColor = null;
+    }
   }
 
   Map<String, double>? _handleViewportInsets(List<dynamic> args) {
@@ -271,7 +288,7 @@ class _JitenWrapperAppState extends State<JitenWrapperApp>
     };
   }
 
-  InAppWebViewSettings _mainSettings() {
+  InAppWebViewSettings _mainSettings({Color? overhangColor}) {
     return InAppWebViewSettings(
       javaScriptEnabled: true,
       mediaPlaybackRequiresUserGesture: false,
@@ -279,6 +296,7 @@ class _JitenWrapperAppState extends State<JitenWrapperApp>
       allowsBackForwardNavigationGestures: true,
       contentInsetAdjustmentBehavior:
           ScrollViewContentInsetAdjustmentBehavior.NEVER,
+      underPageBackgroundColor: overhangColor,
       useShouldOverrideUrlLoading: true,
       // Google Identity Services opens its account picker / consent
       // flow with window.open(). Without these, the popup request is
@@ -394,6 +412,7 @@ class _JitenWrapperAppState extends State<JitenWrapperApp>
                   if (mounted) {
                     setState(() => _isJitenPage = false);
                     _pageColors.value = null;
+                    _overhangColor = null;
                   }
                   unawaited(_stopAudio());
                 },
