@@ -4,7 +4,13 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:audio_session/audio_session.dart';
-import 'package:audioplayers/audioplayers.dart';
+// audioplayers re-exports AVAudioSessionCategory (from
+// audioplayers_platform_interface), which collides with the same
+// name from audio_session used in configureAudioSession() below.
+// Hide it: this file only needs audioplayers' player/context APIs,
+// never its AVAudioSessionCategory enum.
+import 'package:audioplayers/audioplayers.dart'
+    hide AVAudioSessionCategory;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
