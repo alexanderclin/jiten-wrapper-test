@@ -60,8 +60,26 @@ jobs:
       - name: Build unsigned iOS app
         run: |
           set -o pipefail
-          flutter build ios --release --no-codesign 2>&1 | tee build.log
-          test -d build/ios/iphoneos/Runner.app || { echo "ERROR: Runner.app not found"; find build/ios -maxdepth 3 | head -40; exit 1; }
+          # Flutter 3.50's `flutter build ios --no-codesign` still demands a
+          # Development Team for a deployable app, so generate the Xcode
+          # project/config only and build it directly with xcodebuild and
+          # code signing disabled (the pattern used for native unsigned apps).
+          flutter build ios --release --config-only --no-codesign 2>&1 | tee config.log
+          cd ios && pod install 2>&1 | tee ../pod.log; cd ..
+          set -o pipefail
+          xcodebuild build \
+            -workspace ios/Runner.xcworkspace \
+            -scheme Runner \
+            -sdk iphoneos \
+            -configuration Release \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY= \
+            2>&1 | tee build.log
+          APP_PATH=$(find "$RUNNER_TEMP/DerivedData/Build/Products/Release-iphoneos" -maxdepth 1 -name 'Runner.app' -print -quit)
+          test -n "$APP_PATH" || { echo "ERROR: Runner.app not found"; find "$RUNNER_TEMP/DerivedData/Build/Products" -maxdepth 3 | head -40; exit 1; }
+          mkdir -p build/ios/iphoneos
+          rm -rf build/ios/iphoneos/Runner.app
+          cp -R "$APP_PATH" build/ios/iphoneos/Runner.app
           ls -la build/ios/iphoneos/Runner.app
           /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" build/ios/iphoneos/Runner.app/Info.plist
 
