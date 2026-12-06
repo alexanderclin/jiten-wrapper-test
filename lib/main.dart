@@ -45,6 +45,10 @@ class JitenWrapperApp extends StatefulWidget {
 
 class _JitenWrapperAppState extends State<JitenWrapperApp>
     with WidgetsBindingObserver {
+  /// The currently open popup window (e.g. the Google Identity Services
+  /// sign-in popup), if any. Null when no popup is shown.
+  CreateWindowAction? _popupAction;
+
   @override
   void initState() {
     super.initState();
@@ -65,30 +69,118 @@ class _JitenWrapperAppState extends State<JitenWrapperApp>
     }
   }
 
+  void _closePopup() {
+    if (!mounted || _popupAction == null) {
+      return;
+    }
+    setState(() {
+      _popupAction = null;
+    });
+  }
+
+  InAppWebViewSettings _mainSettings() {
+    return InAppWebViewSettings(
+      javaScriptEnabled: true,
+      mediaPlaybackRequiresUserGesture: false,
+      allowsInlineMediaPlayback: true,
+      allowsBackForwardNavigationGestures: true,
+      useShouldOverrideUrlLoading: true,
+      // Google Identity Services opens its account picker / consent
+      // flow with window.open(). Without these, the popup request is
+      // ignored and sign-in stalls on a white page.
+      supportMultipleWindows: true,
+      javaScriptCanOpenWindowsAutomatically: true,
+    );
+  }
+
+  InAppWebViewSettings _popupSettings() {
+    // Same as the main WebView, except nested popups are disabled:
+    // the popup itself must not open further windows.
+    return InAppWebViewSettings(
+      javaScriptEnabled: true,
+      mediaPlaybackRequiresUserGesture: false,
+      allowsInlineMediaPlayback: true,
+      allowsBackForwardNavigationGestures: true,
+      useShouldOverrideUrlLoading: true,
+      supportMultipleWindows: false,
+      javaScriptCanOpenWindowsAutomatically: false,
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
+    final CreateWindowAction? popupAction = _popupAction;
     return MaterialApp(
       title: 'Jiten Test',
       debugShowCheckedModeBanner: false,
       home: Scaffold(
-        body: SafeArea(
-          child: InAppWebView(
-            initialUrlRequest: URLRequest(
-              url: WebUri('https://jiten.moe/'),
+        body: Stack(
+          children: [
+            SafeArea(
+              child: InAppWebView(
+                initialUrlRequest: URLRequest(
+                  url: WebUri('https://jiten.moe/'),
+                ),
+                initialSettings: _mainSettings(),
+                shouldOverrideUrlLoading:
+                    (controller, navigationAction) async {
+                  // Keep all navigation inside the WebView so Jiten login
+                  // and in-site links keep working.
+                  return NavigationActionPolicy.ALLOW;
+                },
+                onCreateWindow: (controller, createWindowAction) async {
+                  // Claim the popup and show it as a full-screen overlay
+                  // backed by a second WebView bound to this windowId.
+                  // The windowId (not the URL) preserves the JavaScript
+                  // window.opener link, so the popup can report the
+                  // Google credential back to the main page.
+                  if (!mounted) {
+                    return false;
+                  }
+                  setState(() {
+                    _popupAction = createWindowAction;
+                  });
+                  return true;
+                },
+                onCloseWindow: (controller) {
+                  _closePopup();
+                },
+              ),
             ),
-            initialSettings: InAppWebViewSettings(
-              javaScriptEnabled: true,
-              mediaPlaybackRequiresUserGesture: false,
-              allowsInlineMediaPlayback: true,
-              allowsBackForwardNavigationGestures: true,
-              useShouldOverrideUrlLoading: true,
-            ),
-            shouldOverrideUrlLoading: (controller, navigationAction) async {
-              // Keep all navigation inside the WebView so Jiten login
-              // and in-site links keep working.
-              return NavigationActionPolicy.ALLOW;
-            },
-          ),
+            if (popupAction != null)
+              Positioned.fill(
+                child: Scaffold(
+                  appBar: AppBar(
+                    title: const Text('Sign in'),
+                    leading: IconButton(
+                      icon: const Icon(Icons.close),
+                      tooltip: 'Close',
+                      onPressed: _closePopup,
+                    ),
+                  ),
+                  body: SafeArea(
+                    child: InAppWebView(
+                      // A distinct key per windowId: a fresh popup must
+                      // get a fresh native WebView bound to its windowId.
+                      key: ValueKey(
+                        'popup-${popupAction.windowId}',
+                      ),
+                      windowId: popupAction.windowId,
+                      initialSettings: _popupSettings(),
+                      shouldOverrideUrlLoading:
+                          (controller, navigationAction) async {
+                        return NavigationActionPolicy.ALLOW;
+                      },
+                      onCloseWindow: (controller) {
+                        // window.close() from the popup page (e.g. after
+                        // a successful Google sign-in) dismisses it.
+                        _closePopup();
+                      },
+                    ),
+                  ),
+                ),
+              ),
+          ],
         ),
       ),
     );
