@@ -61,6 +61,16 @@ const String _ambientAudioSessionScript = '''
 const String _ambientAudioSessionReassert =
     "if ('audioSession' in navigator) { try { navigator.audioSession.type = 'ambient'; } catch (e) {} }";
 
+/// Light-content status bar (white icons) for the black top bar, shared
+/// by the one-time main() call and the AnnotatedRegion in the widget
+/// tree (which re-applies it on rebuilds).
+const SystemUiOverlayStyle _lightStatusBarStyle = SystemUiOverlayStyle(
+  statusBarColor: Colors.transparent,
+  statusBarIconBrightness: Brightness.light,
+  statusBarBrightness: Brightness.dark,
+  systemNavigationBarColor: Colors.transparent,
+);
+
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   // Black bars top and bottom: the WebView is inset at both ends
@@ -70,14 +80,12 @@ Future<void> main() async {
   // between them, not obscured by the status bar or home indicator.
   SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
   // Light/white status-bar icons, readable on the black top bar.
-  SystemChrome.setSystemUIOverlayStyle(
-    const SystemUiOverlayStyle(
-      statusBarColor: Colors.transparent,
-      statusBarIconBrightness: Brightness.light,
-      statusBarBrightness: Brightness.dark,
-      systemNavigationBarColor: Colors.transparent,
-    ),
-  );
+  // Belt-and-braces: the same style is also owned by an
+  // AnnotatedRegion in the widget tree (see build), and by the
+  // Info.plist keys set in CI (UIViewControllerBasedStatusBarAppearance
+  // = NO + UIStatusBarStyle = UIStatusBarStyleLightContent), because
+  // this call alone did not take effect on-device in v0.1.2.
+  SystemChrome.setSystemUIOverlayStyle(_lightStatusBarStyle);
   await configureAudioSession();
   runApp(const JitenWrapperApp());
 }
@@ -163,7 +171,11 @@ class _JitenWrapperAppState extends State<JitenWrapperApp>
     return MaterialApp(
       title: 'Jiten Test',
       debugShowCheckedModeBanner: false,
-      home: Scaffold(
+      home: AnnotatedRegion<SystemUiOverlayStyle>(
+        // Own the light status-bar style in the widget tree so it is
+        // re-applied on rebuilds, not only once in main().
+        value: _lightStatusBarStyle,
+        child: Scaffold(
         // Solid black: visible in the top and bottom safe-area
         // insets (the black bars) and while the page loads. No white,
         // no site color.
@@ -259,6 +271,7 @@ class _JitenWrapperAppState extends State<JitenWrapperApp>
                 ),
               ),
           ],
+        ),
         ),
       ),
     );
